@@ -1,0 +1,593 @@
+import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'package:google_fonts/google_fonts.dart';
+
+
+void main() {
+  runApp(const ClassSyncApp());
+}
+
+class AppState extends ChangeNotifier {
+  final List<Assignment> items = [];
+  Filter currentFilter = Filter.all;
+
+  // 👉 add:
+  int defaultReminderMinutes = 120; // 2h before due
+  final Set<String> _notified = {}; // avoid repeat SnackBars
+
+  void add(Assignment a) {
+    items.add(a);
+    notifyListeners();
+  }
+
+  void toggleDone(String id) {
+    final i = items.indexWhere((e) => e.id == id);
+    if (i != -1) {
+      items[i] = items[i].copyWith(
+        status: items[i].status == Status.pending ? Status.done : Status.pending,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      notifyListeners();
+    }
+  }
+
+  // 👉 add: compute remindAt on the fly
+  DateTime remindAtFor(Assignment a) =>
+      a.dueAt.subtract(Duration(minutes: defaultReminderMinutes));
+
+  // 👉 add: return assignments that just crossed remind time
+  List<Assignment> dueSoon(DateTime nowUtc) {
+    return items.where((a) {
+      if (a.status != Status.pending) return false;
+      final r = remindAtFor(a);
+      return !_notified.contains(a.id) && !r.isAfter(nowUtc);
+    }).toList();
+  }
+
+  // 👉 add: mark notified so we don’t spam
+  void markNotified(Iterable<String> ids) {
+    _notified.addAll(ids);
+  }
+
+  // 👉 add: export/import
+  String exportJson() {
+    final map = {
+      'defaultReminderMinutes': defaultReminderMinutes,
+      'items': items.map((e) => e.toJson()).toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  void importJson(String src) {
+    final map = jsonDecode(src) as Map<String, dynamic>;
+    defaultReminderMinutes = (map['defaultReminderMinutes'] ?? 120) as int;
+    final list = (map['items'] as List).cast<Map<String, dynamic>>();
+    items
+      ..clear()
+      ..addAll(list.map(Assignment.fromJson));
+    _notified.clear();
+    notifyListeners();
+  }
+  
+  List<Assignment> filtered() {
+  final now = DateTime.now();
+  final startOfToday = DateTime(now.year, now.month, now.day);
+  final endOfToday = startOfToday
+      .add(const Duration(days: 1))
+      .subtract(const Duration(milliseconds: 1));
+
+  DateTime startOfWeek(DateTime d) {
+    final weekday = d.weekday; // Monday = 1
+    final start = DateTime(d.year, d.month, d.day)
+        .subtract(Duration(days: weekday - 1));
+    return start;
+  }
+
+  final startWeek = startOfWeek(now);
+  final endWeek = startWeek
+      .add(const Duration(days: 7))
+      .subtract(const Duration(milliseconds: 1));
+
+  Iterable<Assignment> list = items;
+
+  switch (currentFilter) {
+    case Filter.today:
+      list = list.where((a) =>
+          a.dueAt.isAfter(startOfToday) && a.dueAt.isBefore(endOfToday));
+      break;
+    case Filter.week:
+      list = list.where(
+          (a) => a.dueAt.isAfter(startWeek) && a.dueAt.isBefore(endWeek));
+      break;
+    case Filter.overdue:
+      list = list.where(
+          (a) => a.status == Status.pending && a.dueAt.isBefore(now));
+      break;
+    case Filter.all:
+      break;
+  }
+
+  final sorted = list.toList()
+    ..sort((a, b) => a.dueAt.compareTo(b.dueAt));
+
+  return sorted;
+}
+
+
+  // (filtered() stays as you have it)
+}
+
+
+enum Filter { today, week, overdue, all }
+enum Status { pending, done }
+
+class Assignment {
+  final String id;
+  final String title;
+  final String subject;
+  final DateTime dueAt;
+  final DateTime? remindAt;
+  final Status status;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String? notes;
+
+  const Assignment({
+    required this.id,
+    required this.title,
+    required this.subject,
+    required this.dueAt,
+    this.remindAt,
+    this.status = Status.pending,
+    required this.createdAt,
+    required this.updatedAt,
+    this.notes,
+  });
+
+  Assignment copyWith({
+    String? id,
+    String? title,
+    String? subject,
+    DateTime? dueAt,
+    DateTime? remindAt,
+    Status? status,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    String? notes,
+  }) {
+    return Assignment(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      subject: subject ?? this.subject,
+      dueAt: dueAt ?? this.dueAt,
+      remindAt: remindAt ?? this.remindAt,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      notes: notes ?? this.notes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'subject': subject,
+        'dueAt': dueAt.toIso8601String(),
+        'remindAt': remindAt?.toIso8601String(),
+        'status': status.name,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+        'notes': notes,
+      };
+
+  static Assignment fromJson(Map<String, dynamic> m) => Assignment(
+        id: m['id'],
+        title: m['title'],
+        subject: m['subject'],
+        dueAt: DateTime.parse(m['dueAt']),
+        remindAt: m['remindAt'] == null ? null : DateTime.parse(m['remindAt']),
+        status: (m['status'] == 'done') ? Status.done : Status.pending,
+        createdAt: DateTime.parse(m['createdAt']),
+        updatedAt: DateTime.parse(m['updatedAt']),
+        notes: m['notes'],
+      );
+}
+
+/// Simple scope to access AppState anywhere
+class AppScope extends InheritedWidget {
+  final AppState state;
+  const AppScope({super.key, required this.state, required super.child});
+
+  static AppState of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppScope>()!.state;
+
+  @override
+  bool updateShouldNotify(covariant AppScope oldWidget) => state != oldWidget.state;
+}
+
+class ClassSyncApp extends StatefulWidget {
+  const ClassSyncApp({super.key});
+  @override
+  State<ClassSyncApp> createState() => _ClassSyncAppState();
+}
+
+class _ClassSyncAppState extends State<ClassSyncApp> {
+  final AppState state = AppState();
+
+  @override
+  Widget build(BuildContext context) {
+    return AppScope(
+      state: state,
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          return MaterialApp(
+            title: 'ClassSync',
+            theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue),
+            routes: {
+              '/': (_) => const HomePage(),
+              '/add': (_) => const AddEditPage(),
+              '/settings': (_) => const SettingsPage(),
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+String dueInLabel(DateTime dueUtc, Status status) {
+  final now = DateTime.now();
+  final due = dueUtc.toLocal();
+  final diff = due.difference(now);
+
+  if (status == Status.done) return 'Done';
+  if (diff.inSeconds.abs() < 60) return 'now';
+
+  if (diff.isNegative) {
+    final d = diff.abs();
+    if (d.inDays >= 1) return 'Overdue ${d.inDays}d';
+    if (d.inHours >= 1) return 'Overdue ${d.inHours}h';
+    return 'Overdue ${d.inMinutes}m';
+  } else {
+    if (diff.inDays >= 1) return 'in ${diff.inDays}d';
+    if (diff.inHours >= 1) return 'in ${diff.inHours}h';
+    return 'in ${diff.inMinutes}m';
+  }
+}
+
+Color dueInColor(BuildContext context, DateTime dueUtc, Status status) {
+  final scheme = Theme.of(context).colorScheme;
+  if (status == Status.done) return scheme.secondary;
+  final diff = dueUtc.toLocal().difference(DateTime.now());
+  if (diff.isNegative) return scheme.error;      // overdue
+  if (diff.inHours < 2) return scheme.tertiary;  // due soon
+  return scheme.primary;                          // normal
+}
+
+
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Check every 30s for reminders
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _tick());
+    // also run once right away
+    WidgetsBinding.instance.addPostFrameCallback((_) => _tick());
+  }
+
+  void _tick() {
+    final state = AppScope.of(context);
+    final nowUtc = DateTime.now().toUtc();
+    final due = state.dueSoon(nowUtc);
+    if (due.isNotEmpty && mounted) {
+      // show first reminder (keep it simple)
+      final a = due.first;
+      final minsLeft = a.dueAt.difference(DateTime.now()).inMinutes;
+      final msg = minsLeft >= 0
+          ? 'Reminder: "${a.title}" due in ~$minsLeft min'
+          : 'Overdue: "${a.title}"';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      state.markNotified(due.map((e) => e.id));
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        final items = state.filtered();
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('ClassSync — Assignments'),
+            actions: [
+              PopupMenuButton<Filter>(
+                initialValue: state.currentFilter,
+                onSelected: (f) => state..currentFilter = f..notifyListeners(),
+                itemBuilder: (context) => const [
+                  PopupMenuItem(value: Filter.today, child: Text('Due Today')),
+                  PopupMenuItem(value: Filter.week, child: Text('This Week')),
+                  PopupMenuItem(value: Filter.overdue, child: Text('Overdue')),
+                  PopupMenuItem(value: Filter.all, child: Text('All')),
+                ],
+                icon: const Icon(Icons.filter_list),
+              ),
+              IconButton(
+                icon: const Icon(Icons.settings),
+                onPressed: () => Navigator.pushNamed(context, '/settings'),
+              ),
+            ],
+          ),
+          body: items.isEmpty
+              ? const Center(child: Text('No assignments yet. Tap + to add.'))
+              : ListView.builder(
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    final a = items[i];
+                   return ListTile(
+  title: Text(a.title),
+  subtitle: Text(
+    '${a.subject} • ${a.dueAt.toLocal().toString().split(".").first}',
+  ),
+  leading: Checkbox(
+    value: a.status == Status.done,
+    onChanged: (_) => state.toggleDone(a.id),
+  ),
+  trailing: Chip(
+    label: Text(dueInLabel(a.dueAt, a.status)),
+    backgroundColor: dueInColor(context, a.dueAt, a.status).withOpacity(0.12),
+    labelStyle: TextStyle(color: dueInColor(context, a.dueAt, a.status)),
+    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+  ),
+);
+
+                  },
+                ),
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: () => Navigator.pushNamed(context, '/add'),
+            icon: const Icon(Icons.add),
+            label: const Text('Add'),
+          ),
+        );
+      },
+    );
+  }
+}
+
+
+class AddEditPage extends StatefulWidget {
+  const AddEditPage({super.key});
+
+  @override
+  State<AddEditPage> createState() => _AddEditPageState();
+}
+
+class _AddEditPageState extends State<AddEditPage> {
+  final _title = TextEditingController();
+  final _subject = TextEditingController();
+  DateTime? _dueAt;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add Assignment')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(controller: _title, decoration: const InputDecoration(labelText: 'Title')),
+          const SizedBox(height: 12),
+          TextField(controller: _subject, decoration: const InputDecoration(labelText: 'Subject')),
+          const SizedBox(height: 12),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(_dueAt == null
+                ? 'Pick due date & time'
+                : 'Due: ${_dueAt!.toLocal().toString().split(".").first}'),
+            trailing: const Icon(Icons.calendar_today),
+            onTap: () async {
+              final now = DateTime.now();
+              final date = await showDatePicker(
+                context: context,
+                firstDate: DateTime(now.year - 1),
+                lastDate: DateTime(now.year + 2),
+                initialDate: now,
+              );
+              if (date == null) return;
+              final time = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay.now(),
+              );
+              if (time == null) return;
+              setState(() {
+                _dueAt = DateTime(date.year, date.month, date.day, time.hour, time.minute).toUtc();
+              });
+            },
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: () {
+              if (_title.text.trim().isEmpty || _subject.text.trim().isEmpty || _dueAt == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Please fill title, subject, and due time')),
+                );
+                return;
+              }
+              final now = DateTime.now().toUtc();
+              state.add(Assignment(
+                id: DateTime.now().microsecondsSinceEpoch.toString(),
+                title: _title.text.trim(),
+                subject: _subject.text.trim(),
+                dueAt: _dueAt!,
+                remindAt: null, // will compute later
+                status: Status.pending,
+                createdAt: now,
+                updatedAt: now,
+                notes: null,
+              ));
+              Navigator.pop(context);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late TextEditingController _mins;
+
+  @override
+  void initState() {
+    super.initState();
+    final state = AppScope.of(context);
+    _mins = TextEditingController(text: state.defaultReminderMinutes.toString());
+  }
+
+  @override
+  void dispose() {
+    _mins.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Default reminder (minutes before due)'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _mins,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'e.g., 120',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  final v = int.tryParse(_mins.text.trim());
+                  if (v == null || v < 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Enter a valid non-negative number')),
+                    );
+                    return;
+                  }
+                  state.defaultReminderMinutes = v;
+                  state.notifyListeners();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Saved')),
+                  );
+                },
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          const Divider(),
+          const SizedBox(height: 12),
+          const Text('Backup'),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            icon: const Icon(Icons.upload_file),
+            label: const Text('Export JSON (copy)'),
+            onPressed: () async {
+              final json = AppScope.of(context).exportJson();
+              await showDialog(
+                context: context,
+                builder: (_) => AlertDialog(
+                  title: const Text('Export JSON'),
+                  content: SingleChildScrollView(child: SelectableText(json)),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            icon: const Icon(Icons.download),
+            label: const Text('Import JSON (paste)'),
+            onPressed: () async {
+              final controller = TextEditingController();
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (_) => AlertDialog(
+                  title: const Text('Import JSON'),
+                  content: TextField(
+                    controller: controller,
+                    maxLines: 12,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      hintText: 'Paste your exported JSON here',
+                    ),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                    FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Import')),
+                  ],
+                ),
+              );
+              if (ok == true) {
+                try {
+                  AppScope.of(context).importJson(controller.text);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Imported')),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Import failed: $e')),
+                    );
+                  }
+                }
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
